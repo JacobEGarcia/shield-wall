@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shieldwall</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#e8e0ce;font-family:'IBM Plex Mono',monospace;}
+  #c{display:block;}
+  #hud{position:fixed;top:14px;left:0;right:0;display:flex;justify-content:center;gap:34px;color:#6a6055;background:rgba(240,234,218,.8);width:max-content;margin:0 auto;padding:10px 26px;font-size:10px;letter-spacing:.26em;pointer-events:none;z-index:5;border:1px solid rgba(90,80,60,.25);}
+  #hud b{color:#2e2a24;font-weight:500;font-size:13px;margin-left:6px;}
+  #cmd{position:fixed;bottom:16px;left:0;right:0;display:flex;justify-content:center;gap:10px;z-index:6;}
+  #cmd button{font-family:'IBM Plex Mono',monospace;background:rgba(246,240,226,.92);color:#3a3428;border:1px solid rgba(90,80,60,.4);padding:11px 20px;font-size:10px;letter-spacing:.22em;cursor:pointer;}
+  #cmd button:hover{border-color:#8a3a2a;}
+  #cmd button.on{background:#3a3428;color:#e8e0ce;}
+  #toast{position:fixed;top:24%;left:0;right:0;text-align:center;color:#3a3428;font-family:'Cormorant Garamond',serif;font-size:32px;font-weight:300;letter-spacing:.16em;z-index:6;pointer-events:none;opacity:0;transition:opacity .4s;}
+  #title,#over{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;background:rgba(232,224,206,.97);}
+  #over{display:none;}
+  h1{font-family:'Cormorant Garamond',serif;font-weight:300;font-size:clamp(40px,6.4vw,72px);letter-spacing:.2em;color:#2e2a24;margin:0;}
+  h1 em{font-style:normal;color:#8a3a2a;}
+  .sub{color:#7a7060;font-size:10.5px;letter-spacing:.34em;margin-top:14px;}
+  .btns{margin-top:34px;}
+  .btns button{font-family:'IBM Plex Mono',monospace;background:transparent;color:#3a3428;border:1px solid rgba(90,80,60,.5);padding:12px 26px;font-size:11px;letter-spacing:.24em;cursor:pointer;}
+  .btns button:hover{border-color:#8a3a2a;}
+  .ctl{margin-top:28px;color:#7a7060;font-size:9.5px;letter-spacing:.24em;line-height:2.1;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><div>YOUR LINE<b id="hYou">40</b></div><div>MORALE<b id="hMor">100</b></div><div>THEIR LINE<b id="hFoe">40</b></div><div>THEIR MORALE<b id="hFMor">100</b></div></div>
+<div id="toast"></div>
+<div id="cmd">
+  <button data-c="hold" class="on">HOLD</button>
+  <button data-c="push">PUSH</button>
+  <button data-c="brace">BRACE</button>
+  <button data-c="charge">CHARGE</button>
+</div>
+<div id="title">
+  <h1>SHIELD<em>WALL</em></h1>
+  <div class="sub">FORTY SPEARS AGAINST FORTY · DRAWN IN PENCIL</div>
+  <div class="btns"><button id="bGo">FORM THE LINE</button></div>
+  <div class="ctl">HOLD STEADIES MORALE · PUSH GRINDS THEM BACK · BRACE BREAKS A CHARGE · CHARGE BREAKS EVERYTHING ELSE - OR YOU<br>THE LINE THAT LOSES ITS NERVE DIES ON ITS FEET</div>
+</div>
+<div id="over">
+  <h1 id="ovT">THE WALL HELD</h1>
+  <div class="sub" id="ovS"></div>
+  <div class="btns"><button id="bAgain">DRAW IT AGAIN</button></div>
+</div>
+<script>
+const QA=new URLSearchParams(location.search).has('qa');
+const cvs=document.getElementById('c'),ctx=cvs.getContext('2d');
+let W,H; function resize(){W=cvs.width=innerWidth;H=cvs.height=innerHeight;} addEventListener('resize',resize); resize();
+let AC=null; function initAudio(){if(!AC)AC=new (window.AudioContext||window.webkitAudioContext)();}
+function thud(f){ if(!AC)return; const o=AC.createOscillator(),g=AC.createGain(); o.type='triangle';
+  o.frequency.setValueAtTime(f||80,AC.currentTime);o.frequency.exponentialRampToValueAtTime(30,AC.currentTime+.18);
+  g.gain.setValueAtTime(.25,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.2);
+  o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.22); }
+// ---------- state ----------
+let you=[],foe=[],contact=0,cmd='hold',state='title',morY=100,morF=100,exY=0,exF=0,fallen=[],clashT=0,foeCmd='push',foeT=0,chargeY=0,chargeF=0;
+function mkline(x0,dir,n){ const a=[]; for(let i=0;i<n;i++) a.push({x:x0+dir*(i%20)*13,y:Math.floor(i/20),hp:1,ph:Math.random()*7}); return a; }
+function reset(){
+  you=mkline(W*.32,-1,40); foe=mkline(W*.68,1,40);
+  morY=100;morF=100;exY=0;exF=0;fallen=[];chargeY=0;chargeF=0;contact=0;clashT=0;
+}
+function toast(s){ const el=document.getElementById('toast'); el.textContent=s; el.style.opacity=1; setTimeout(()=>el.style.opacity=0,1600); }
+document.querySelectorAll('#cmd button').forEach(b=>b.onclick=()=>{
+  cmd=b.dataset.c;
+  document.querySelectorAll('#cmd button').forEach(x=>x.classList.toggle('on',x===b));
+  if(cmd==='charge'){ chargeY=3; exY+=22; thud(60); toast('SHIELDS UP. RUN.'); }
+});
+
+// ---------- sketch helpers ----------
+function jr(){ return (Math.random()-.5)*1.6; }
+function sline(x1,y1,x2,y2){ // sketchy double stroke
+  ctx.beginPath();ctx.moveTo(x1+jr(),y1+jr());ctx.lineTo(x2+jr(),y2+jr());ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x1+jr()*.7,y1+jr()*.7);ctx.lineTo(x2+jr()*.7,y2+jr()*.7);ctx.stroke();
+}
+function scirc(x,y,r,fill){ ctx.beginPath();ctx.arc(x+jr()*.5,y+jr()*.5,r,0,7);
+  if(fill)ctx.fill(); ctx.stroke();
+  ctx.beginPath();ctx.arc(x+jr()*.5,y+jr()*.5,r*.94,0,7);ctx.stroke(); }
+// ---------- sim ----------
+function step(dt){
+  if(state!=='play')return;
+  // foe AI
+  foeT-=dt;
+  if(foeT<=0){ foeT=2.4+Math.random()*2;
+    const r=Math.random();
+    foeCmd = morF<35?'brace':(r<.42?'push':r<.68?'hold':r<.86?'push':'charge');
+    if(foeCmd==='charge'){ chargeF=3; exF+=22; }
+  }
+  chargeY=Math.max(0,chargeY-dt); chargeF=Math.max(0,chargeF-dt);
+  exY=Math.max(0,exY-dt*5); exF=Math.max(0,exF-dt*5);
+  const speed={'hold':0,'push':16,'brace':0,'charge':52}[cmd]-exY*.4;
+  const fspeed={'hold':0,'push':16,'brace':0,'charge':52}[foeCmd]-exF*.4;
+  // move lines toward each other until contact
+  const yR=you.length?Math.max(...you.map(u=>u.x)):0;
+  const fL=foe.length?Math.min(...foe.map(u=>u.x)):W;
+  if(fL-yR>46){
+    for(const u of you)u.x+=speed*dt*(0.9+Math.sin(u.ph)*.1);
+    for(const u of foe)u.x-=fspeed*dt*(0.9+Math.sin(u.ph)*.1);
+    contact=0;
+  } else {
+    contact=1; clashT+=dt;
+    // push resolution: strength = men * morale * command factor
+    const cy={hold:1.05,push:1.15,brace:.95,charge:chargeY>0?1.6:1}[cmd];
+    const cf={hold:1.05,push:1.15,brace:.95,charge:chargeF>0?1.6:1}[foeCmd];
+    const sy2=you.length*(morY/100)*cy, sf=foe.length*(morF/100)*cf;
+    const push=(sy2-sf)*1.35*dt;
+    for(const u of you)u.x+=push;
+    for(const u of foe)u.x+=push;
+    // casualties
+    const y0=you.length,f0=foe.length;
+    let killY=({hold:.8,push:2.4,brace:.9,charge:chargeY>0?4.5:1.5}[cmd])*(foe.length/40)*dt*(1+exY/60);
+    let killF=({hold:.8,push:2.4,brace:.9,charge:chargeF>0?4.5:1.5}[foeCmd])*(you.length/40)*dt*(1+exF/60);
+    // brace punishes charge
+    if(cmd==='brace'&&chargeF>0) killY*=2.6;
+    if(foeCmd==='brace'&&chargeY>0) killF*=2.6;
+    while(killY>0&&foe.length){ if(killY>Math.random()){ const i=Math.floor(Math.random()*foe.length); fallen.push({x:foe[i].x,y:foe[i].y,side:1,a:Math.random()*7}); foe.splice(i,1); if(Math.random()<.3)thud(70+Math.random()*40); } killY--; }
+    while(killF>0&&you.length){ if(killF>Math.random()){ const i=Math.floor(Math.random()*you.length); fallen.push({x:you[i].x,y:you[i].y,side:0,a:Math.random()*7}); you.splice(i,1); if(Math.random()<.3)thud(90+Math.random()*40); } killF--; }
+    const dF=f0-foe.length, dY=y0-you.length;
+    morF-=dF*1.6; morY-=dY*1.6;
+    if(foe.length<10) morF-=dt*6;
+    if(you.length<10) morY-=dt*6;
+    // morale pressure
+    morF-=dt*(you.length-foe.length)*.16+(push>0?dt*2.2:0);
+    morY-=dt*(foe.length-you.length)*.16+(push<0?dt*2.2:0);
+  }
+  // morale regen on hold
+  if(cmd==='hold') morY=Math.min(100,morY+dt*4);
+  if(foeCmd==='hold') morF=Math.min(100,morF+dt*4);
+  if(cmd==='charge'&&contact===0) morY-=dt*1.5;
+  morY=Math.max(0,morY); morF=Math.max(0,morF);
+  document.getElementById('hYou').textContent=you.length;
+  document.getElementById('hFoe').textContent=foe.length;
+  document.getElementById('hMor').textContent=Math.floor(morY);
+  document.getElementById('hFMor').textContent=Math.floor(morF);
+  // rout / annihilation
+  if(foe.length===0||morF<=0) endGame(true,morF<=0&&foe.length>0);
+  if(you.length===0||morY<=0) endGame(false,morY<=0&&you.length>0);
+}
+function endGame(won,rout){
+  state='over';
+  document.getElementById('over').style.display='flex';
+  document.getElementById('ovT').innerHTML=won?(rout?'THEIR NERVE <em>BROKE</em>':'THE FIELD IS <em>YOURS</em>'):(rout?'YOUR LINE <em>RAN</em>':'THE WALL <em>FELL</em>');
+  document.getElementById('ovS').textContent='YOU LOST '+(40-you.length)+' · THEY LOST '+(40-foe.length);
+}
+// ---------- render ----------
+function draw(){
+  ctx.fillStyle='#e8e0ce';ctx.fillRect(0,0,W,H);
+  // paper grain
+  ctx.fillStyle='rgba(120,100,70,.05)';
+  for(let i=0;i<140;i++) ctx.fillRect(Math.random()*W,Math.random()*H,2,2);
+  // horizon sketch
+  ctx.strokeStyle='rgba(90,80,60,.5)';ctx.lineWidth=1.2;
+  sline(0,H*.30,W,H*.30+6);
+  sline(W*.2,H*.30-14,W*.24,H*.30+2); sline(W*.23,H*.30-18,W*.27,H*.30+2); // distant tree
+  sline(W*.78,H*.30-10,W*.82,H*.30+4);
+  const gy=u=>H*.58+u.y*74;
+  // fallen
+  ctx.strokeStyle='rgba(90,80,60,.7)';ctx.lineWidth=1.4;
+  for(const f of fallen){ const fx=f.x, fy=gy(f)+10;
+    ctx.save();ctx.translate(fx,fy);ctx.rotate(f.a*.3-.5);
+    sline(-8,0,8,0); scirc(10,0,2.6); ctx.strokeStyle=f.side?'rgba(138,58,42,.7)':'rgba(60,70,90,.7)';
+    sline(-4,-4,-1,-8); ctx.restore(); ctx.strokeStyle='rgba(90,80,60,.7)'; }
+  // lines of warriors
+  function warrior(u,side){
+    const x=u.x,y=gy(u), bob=contact?Math.sin(performance.now()*.006+u.ph)*2:0;
+    const ink=side?'#8a3a2a':'#3a4a6a';
+    ctx.save();ctx.translate(x,y+bob);ctx.scale(1.7,1.7);ctx.translate(-x,-(y+bob));
+    ctx.strokeStyle=ink;ctx.lineWidth=1.5;
+    const yb=y+bob;
+    scirc(x,yb-26,4); // head
+    sline(x,yb-22,x,yb-8); // body
+    sline(x,yb-8,x-4,yb+8); sline(x,yb-8,x+4,yb+8); // legs
+    sline(x,yb-18,x+(side?10:-10),yb-14); // spear arm
+    sline(x+(side?10:-10),yb-30,x+(side?10:-10),yb-6); // spear
+    scirc(x+(side?-6:6),yb-14,6); // shield
+    ctx.restore();
+  }
+  for(const u of you)warrior(u,0);
+  for(const u of foe)warrior(u,1);
+  // contact spark
+  if(contact&&you.length&&foe.length){
+    const yR=Math.max(...you.map(u=>u.x)), fL=Math.min(...foe.map(u=>u.x));
+    const mx=(yR+fL)/2;
+    ctx.strokeStyle='rgba(58,52,40,.8)';ctx.lineWidth=1.2;
+    if(Math.random()<.4){ sline(mx-6,H*.55,mx+6,H*.58); sline(mx+5,H*.55,mx-5,H*.60); }
+  }
+}
+let last=performance.now();
+function loop(now){ requestAnimationFrame(loop); const dt=Math.min(.04,(now-last)/1000); last=now; step(dt); draw(); }
+document.getElementById('bGo').onclick=()=>{ initAudio(); document.getElementById('title').style.display='none'; state='play'; };
+document.getElementById('bAgain').onclick=()=>{ document.getElementById('over').style.display='none'; reset(); state='play'; };
+reset();
+if(QA){
+  document.getElementById('title').style.display='none'; state='play';
+  cmd='push';
+  const nsteps=parseInt(new URLSearchParams(location.search).get('steps')||'1400');
+  for(let i=0;i<nsteps;i++) step(1/30);
+  document.title='QA you='+you.length+' foe='+foe.length+' morY='+morY.toFixed(0)+' morF='+morF.toFixed(0)+' state='+state;
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
